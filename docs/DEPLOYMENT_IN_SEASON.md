@@ -138,8 +138,51 @@ One-time setup, then each week (or after the data changes):
    projections".
 
 Run it before the week's first kickoff to include fresh Vegas lines: once a game
-starts it leaves the Odds API feed. Automating this is the next step (a scheduled
-task that runs the same script).
+starts it leaves the Odds API feed.
+
+### Automatic refresh (GitHub Actions)
+
+`.github/workflows/refresh-in-season.yml` runs the same command on a schedule, so
+the hosted site updates without anyone running it:
+
+| When (UTC) | Why |
+|---|---|
+| Tuesday 14:00 | After Monday Night Football: finished games, new lines |
+| Thursday 16:00 | Odds before Thursday Night Football |
+| Sunday 14:00 | Inactives and last odds before the 1pm ET slate |
+
+(14:00 UTC is 10:00 EDT or 09:00 EST. Cron has no DST handling.)
+
+- **Cost:** $0. The repo is public, so Actions minutes are free. About 12 to 15
+  Odds API requests a month against the free tier's 500.
+- **Off-season:** the script exits 0 without publishing when Sleeper's
+  `season_type` is not `regular`, so the schedule can stay on year-round.
+- **Failures:** a failed run uploads nothing, so S3 keeps the previous good
+  data, and GitHub emails the failure. Odds are best-effort: if the key is
+  missing, the quota is spent (429) or rejected (401), the run still publishes
+  with schedule lines and the run summary and a warning annotation say odds are
+  missing.
+- **Run summary:** each run lists the uploaded objects and whether live odds
+  were included.
+- **Manual run:** Actions tab, "Refresh in-season data", Run workflow. Optional
+  `season`/`week` inputs, and `dry_run` builds everything but uploads nothing.
+- **Caching:** `data/raw` and `data/odds` are cached between runs. The odds cache
+  keeps lines for games that already left the feed.
+
+One-time setup:
+
+1. `terraform apply` in `infra/terraform` (adds an S3 write policy for the
+   GitHub Actions role, limited to `marts/`, `odds/` and `projections/`).
+2. Add the repo secret `ODDS_API_KEY`. `AWS_GITHUB_ACTIONS_ROLE_ARN` already
+   exists from `backend.yml`.
+3. Run the workflow once by hand (start with `dry_run`).
+
+The workflow installs `requirements-pipeline.txt`, a slim set without the API and
+test stack. Keep it in sync with `requirements.txt` if the projection stack gains
+an import.
+
+The Airflow DAG below is **not** used for production publishing. It lacks the odds
+step and the other scoring formats, and does not write to the API's S3 prefixes.
 
 ---
 
@@ -378,12 +421,11 @@ Notes:
   process can leave the reloaded API worker holding port 8000.
 - **K and DEF have no projection** (the model covers QB/RB/WR/TE), so the
   "Projected" total excludes them and the matchup chip is hidden for them.
-- **Not used in production yet.** The deployed container ships only `src/` and
-  `data/`, so it cannot run this refresh. In production the Airflow DAG must own
-  it. Still to do before deploying: add an odds step and all three scoring formats
-  to `airflow/dags/in_season_pipeline.py`, schedule it more than once a day, and
-  refresh `data/players/nfl_players.json` (it is baked into the image, so rookies
-  and trades go stale until the image is rebuilt).
+- **Not used in production.** The deployed container ships only `src/` and
+  `data/`, so it cannot run this refresh. In production the scheduled GitHub
+  Actions workflow (see "Automatic refresh" above) publishes to S3 instead. The
+  hosted API refreshes Sleeper's player list itself every 12 hours
+  (`PLAYER_UNIVERSE_REFRESH_HOURS`).
 
 ### Hover breakdown on the lineup page
 

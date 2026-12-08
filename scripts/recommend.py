@@ -260,7 +260,16 @@ def _refresh_odds(season: int, week: int) -> bool:
         logger.info("Fetched fresh Vegas lines for %d team(s) in week %d.", len(rows), week)
         return True
     except Exception as e:
-        logger.warning("Odds refresh failed (%s); using nflverse schedule lines.", e)
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status == 429:
+            logger.error(
+                "Odds API quota exhausted (429; free tier is 500 requests/month). "
+                "Using nflverse schedule lines."
+            )
+        elif status == 401:
+            logger.error("Odds API rejected the key (401). Check ODDS_API_KEY. Using nflverse schedule lines.")
+        else:
+            logger.warning("Odds refresh failed (%s); using nflverse schedule lines.", e)
         return False
 
 

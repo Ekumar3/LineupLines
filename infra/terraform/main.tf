@@ -65,6 +65,8 @@ module "data_storage" {
   source            = "./modules/data_storage"
   project           = var.project
   ecs_task_role_arn = module.compute.ecs_task_role_arn
+  # Lets the scheduled refresh-in-season workflow publish marts/odds/projections.
+  github_actions_role_name = module.compute.github_actions_role_name
 }
 
 module "feedback" {

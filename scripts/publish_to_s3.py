@@ -136,6 +136,54 @@ def build_uploads(season: int, week: int, formats) -> list[Upload]:
     return uploads
 
 
+def regular_season_active(state: dict | None) -> bool:
+    """True when Sleeper's NFL state says a regular-season week is in progress.
+
+    Scheduled runs call this so they exit quietly (code 0) in the off-season,
+    preseason and playoffs instead of failing or publishing a bogus week. When
+    Sleeper can't be reached (``state`` is None) we do NOT skip: failing loudly
+    later is better than silently never publishing during the season.
+    """
+    if not state:
+        return True
+    return str(state.get("season_type", "")).lower() == "regular"
+
+
+def build_summary(season: int, week: int, bucket: str, uploads: list[Upload]) -> str:
+    """Markdown run summary for $GITHUB_STEP_SUMMARY (also fine to print)."""
+    has_odds = any(u.key.startswith("odds/") for u in uploads)
+    lines = [
+        f"### Published season {season}, week {week} to `s3://{bucket}`",
+        "",
+        "| Object | What | Size |",
+        "|---|---|---|",
+    ]
+    for u in uploads:
+        lines.append(f"| `{u.key}` | {u.label} | {len(u.body) / 1024:.1f} KB |")
+    lines.append("")
+    if has_odds:
+        lines.append("**Odds:** live Vegas lines were included.")
+    else:
+        lines.append(
+            "**Odds: MISSING.** No live odds file for this week, so projections use "
+            "nflverse schedule lines. Check ODDS_API_KEY, the monthly quota (429), "
+            "or whether the games already kicked off."
+        )
+    return "\n".join(lines) + "\n"
+
+
+def write_step_summary(text: str) -> None:
+    """Append to the GitHub Actions job summary when running in Actions."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text)
+    except OSError as e:  # never fail a publish over the summary
+        logger.warning("Could not write job summary: %s", e)
+
+
 def upload_all(bucket: str, uploads: list[Upload]) -> None:
     """PUT every object, then confirm each landed with the expected size."""
     import boto3
@@ -177,7 +225,21 @@ def main() -> int:
 
     season, week = args.season, args.week
     if not (season and week):
-        current_season, current_week = _resolve_current_week(SleeperClient(), str(datetime.now().year))
+        client = SleeperClient()
+        # Scheduled runs must not fail (or publish a bogus week) outside the
+        # regular season. An explicit --season/--week overrides this check.
+        try:
+            state = client.get_nfl_state()
+        except Exception as e:
+            logger.warning("Could not read NFL state (%s); assuming in season.", e)
+            state = None
+        if not regular_season_active(state):
+            logger.info(
+                "Not in the regular season (season_type=%s); nothing to publish.",
+                (state or {}).get("season_type"),
+            )
+            return 0
+        current_season, current_week = _resolve_current_week(client, str(datetime.now().year))
         season, week = season or current_season, week or current_week
     logger.info("Publishing season=%d week=%d formats=%s to s3://%s%s",
                 season, week, ",".join(formats), args.bucket, " (dry run)" if args.dry_run else "")
@@ -197,6 +259,7 @@ def main() -> int:
     if args.dry_run:
         for u in uploads:
             print(f"would upload s3://{args.bucket}/{u.key}  ({u.label}, {len(u.body) / 1024:.1f} KB)")
+        write_step_summary("**Dry run, nothing uploaded.**\n\n" + build_summary(season, week, args.bucket, uploads))
         return 0
 
     try:
@@ -212,6 +275,10 @@ def main() -> int:
         else:
             logger.error("Upload failed: %s", e)
         return 1
+    write_step_summary(build_summary(season, week, args.bucket, uploads))
+    if not any(u.key.startswith("odds/") for u in uploads):
+        # Surfaces as a yellow annotation on the Actions run page.
+        print("::warning::Published without live odds (schedule lines used).")
     return 0
 
 

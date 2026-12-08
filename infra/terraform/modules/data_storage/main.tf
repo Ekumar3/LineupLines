@@ -1,6 +1,10 @@
 variable "project" { type = string }
 variable "ecs_task_role_arn" { type = string }
 
+# Name of the GitHub Actions OIDC role (compute module). The scheduled
+# refresh-in-season workflow assumes it to upload marts/odds/projections.
+variable "github_actions_role_name" { type = string }
+
 # S3 bucket for player ADP data (currently baked into Docker image;
 # this bucket is ready for a future migration where the container loads data from S3 at startup)
 resource "aws_s3_bucket" "player_data" {
@@ -32,13 +36,49 @@ resource "aws_iam_role_policy" "ecs_task_s3_read" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Sid      = "ReadPlayerData"
-      Effect   = "Allow"
-      Action   = ["s3:GetObject", "s3:ListBucket"]
+      Sid    = "ReadPlayerData"
+      Effect = "Allow"
+      Action = ["s3:GetObject", "s3:ListBucket"]
       Resource = [
         aws_s3_bucket.player_data.arn,
         "${aws_s3_bucket.player_data.arn}/*",
       ]
     }]
+  })
+}
+
+# Allow the GitHub Actions role (scheduled refresh-in-season workflow) to
+# publish the in-season data the hosted API reads. Scoped to exactly the
+# prefixes scripts/publish_to_s3.py writes, so the role cannot touch the ADP
+# data or anything else in the bucket through this statement.
+resource "aws_iam_role_policy" "github_actions_publish_in_season" {
+  name = "${var.project}-github-actions-publish-in-season"
+  role = var.github_actions_role_name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "PublishInSeasonObjects"
+        Effect = "Allow"
+        Action = ["s3:PutObject", "s3:GetObject"]
+        Resource = [
+          "${aws_s3_bucket.player_data.arn}/marts/*",
+          "${aws_s3_bucket.player_data.arn}/odds/*",
+          "${aws_s3_bucket.player_data.arn}/projections/*",
+        ]
+      },
+      {
+        Sid      = "ListInSeasonPrefixes"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = aws_s3_bucket.player_data.arn
+        Condition = {
+          StringLike = {
+            "s3:prefix" = ["marts/*", "odds/*", "projections/*"]
+          }
+        }
+      },
+    ]
   })
 }
