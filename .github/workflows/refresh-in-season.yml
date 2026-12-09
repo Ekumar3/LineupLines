@@ -68,6 +68,11 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-pipeline.txt
 
+      # dbt_packages/ is gitignored, so a fresh runner has no dbt_utils.
+      - name: Install dbt packages
+        working-directory: dbt
+        run: dbt deps --profiles-dir .
+
       # Raw nflverse parquet is large and mostly unchanged between runs. The
       # odds files matter too: once a game kicks off it leaves the Odds API
       # feed, so the cached file keeps earlier lines (e.g. Thursday's game).
