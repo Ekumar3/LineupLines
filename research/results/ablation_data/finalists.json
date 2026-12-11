@@ -1,0 +1,8 @@
+{
+ "best_lambda": 16.0,
+ "finalists": [
+  "v1-ridgeSwap",
+  "v2+opp+eff",
+  "v1-noMatchup"
+ ]
+}

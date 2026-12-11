@@ -217,3 +217,6 @@ infra/terraform/**/*.tfstate.backup
 infra/terraform/**/crash.log
 infra/terraform/**/override.tf
 infra/terraform/**/override.tf.json
+
+# Personal interview prep
+docs/INTERVIEW_STUDY_GUIDE.md

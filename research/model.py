@@ -805,3 +805,134 @@ def project_player_week_v2(
         delta_environment=delta_env,
         environment_multiplier=env_mult,
     )
+
+
+# ---------------------------------------------------------------------------
+# Ablation: one flag-driven projector that reproduces v1 and v2 exactly
+# ---------------------------------------------------------------------------
+#
+#   expected_c = baseline_c
+#                * (1 + clamp(sum(w_k * delta_k), ADJUSTMENT_CLAMP))   # scalar stage (v1 style)
+#                * ridge_factor[channel(c)]                           # defense stage (v2 style)
+#                * (1 + env_multiplier_weight * delta_environment)    # Vegas multiplier (v2 style)
+#
+# Any stage can be switched off, which yields every variant in the ablation
+# (research/ablation.py). v1 and v2 are two points in this space; the parity
+# tests in tests/test_research_variants.py pin that they match
+# project_player_week / project_player_week_v2 exactly. Those two functions
+# stay untouched — they remain the reference implementations.
+
+@dataclass(frozen=True)
+class VariantSpec:
+    """Which stages of the projection a variant uses.
+
+    scalar_weights: (delta_name, weight) pairs summed and clamped into one
+        uniform multiplier (v1's adjustment). Empty = no scalar stage.
+    env_multiplier_weight: weight on the Vegas multiplier (v2). 0 = off.
+    use_ridge: apply per-channel ridge defense factors (v2). False = factors 1.0.
+    ridge_lambda: penalty the ridge factors were fit with. Informational here:
+        the caller must pass a DeltaContext built with the same lambda
+        (see context_with_lambda).
+    """
+
+    name: str
+    scalar_weights: Tuple[Tuple[str, float], ...] = ()
+    env_multiplier_weight: float = 0.0
+    use_ridge: bool = False
+    ridge_lambda: float = defense.RIDGE_LAMBDA
+
+
+NAIVE_SPEC = VariantSpec(name="naive")
+V1_SPEC = VariantSpec(name="v1", scalar_weights=tuple(WEIGHTS.items()))
+V2_SPEC = VariantSpec(name="v2", env_multiplier_weight=V2_ENVIRONMENT_WEIGHT, use_ridge=True)
+
+
+@dataclass
+class ProjectionVariant:
+    baseline: Dict[str, float]
+    expected: Dict[str, float]
+    deltas: Dict[str, float]
+    scalar_multiplier: float
+    pass_factor: float
+    rush_factor: float
+    environment_multiplier: float
+
+
+def apply_variant(
+    baseline: Dict[str, float],
+    deltas: Dict[str, float],
+    pass_factor: float,
+    rush_factor: float,
+    spec: VariantSpec,
+) -> Tuple[Dict[str, float], float, float, float, float]:
+    """Pure stage composition. Returns (expected, scalar_mult, pass_f, rush_f, env_mult)."""
+    if spec.scalar_weights:
+        raw = sum(w * deltas[k] for k, w in spec.scalar_weights)
+        scalar_mult = 1.0 + _clip(raw, *ADJUSTMENT_CLAMP)
+    else:
+        scalar_mult = 1.0
+
+    if not spec.use_ridge:
+        pass_factor = rush_factor = 1.0
+
+    env_mult = 1.0 + spec.env_multiplier_weight * deltas["delta_environment"]
+
+    factors = {"pass": pass_factor, "rush": rush_factor}
+    expected = {
+        component: value
+        * scalar_mult
+        * factors.get(defense.COMPONENT_CHANNEL.get(component, ""), 1.0)
+        * env_mult
+        for component, value in baseline.items()
+    }
+    return expected, scalar_mult, pass_factor, rush_factor, env_mult
+
+
+def project_player_week_variant(
+    player_rows: List[dict],
+    season: int,
+    week: int,
+    position: str,
+    team: str,
+    opponent_team: Optional[str],
+    implied_team_total: Optional[float],
+    context: DeltaContext,
+    spec: VariantSpec,
+) -> Optional[ProjectionVariant]:
+    """Flag-driven pipeline: baseline -> deltas -> stages selected by ``spec``.
+
+    Same baseline and same None-means-exclude contract as v1/v2. Every input
+    is strictly pre-target-week or pregame-known (see compute_deltas).
+    """
+    baseline = baseline_stat_line(
+        player_rows, season, week, position=position, position_td_rates=context.position_td_rate_trailing
+    )
+    if baseline is None:
+        return None
+    deltas = compute_deltas(player_rows, season, week, position, team, opponent_team, implied_team_total, context)
+    if opponent_team is None:
+        pass_factor = rush_factor = 1.0
+    else:
+        pass_factor = defense.factor_for(context.defense_factors, opponent_team, season, week, "pass")
+        rush_factor = defense.factor_for(context.defense_factors, opponent_team, season, week, "rush")
+    expected, scalar_mult, pf, rf, env_mult = apply_variant(baseline, deltas, pass_factor, rush_factor, spec)
+    return ProjectionVariant(
+        baseline=baseline,
+        expected=expected,
+        deltas=deltas,
+        scalar_multiplier=scalar_mult,
+        pass_factor=pf,
+        rush_factor=rf,
+        environment_multiplier=env_mult,
+    )
+
+
+def context_with_lambda(
+    context: DeltaContext, feature_table: pl.DataFrame, ridge_lambda: float
+) -> DeltaContext:
+    """Copy of ``context`` whose defense factors were refit with a different ridge lambda."""
+    from dataclasses import replace
+
+    return replace(
+        context, defense_factors=defense.defense_factors(feature_table, lam=ridge_lambda)
+    )
